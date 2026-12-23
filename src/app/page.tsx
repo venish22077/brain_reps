@@ -21,10 +21,10 @@ export const dynamic = "force-dynamic";
 
 export default async function HomePage() {
   const user = await getServerSessionUser();
-  const { categories, enrollments, allCourses } =
-    await catalogRepo.getWorkspaceSnapshot(user?.id);
 
   if (user) {
+    const { categories, enrollments, allCourses } =
+      await catalogRepo.getWorkspaceSnapshot(user.id);
     return (
       <AuthenticatedHome
         user={user}
@@ -35,14 +35,12 @@ export default async function HomePage() {
     );
   }
 
-  const featured = allCourses.filter((c) => c.isFeatured).slice(0, 4);
-  const featuredIds = new Set(featured.map((c) => c.id));
-  const displayedFeatured = [
-    ...featured,
-    ...allCourses.filter((c) => !featuredIds.has(c.id)),
-  ].slice(0, 4);
-  const shownInFeatured = new Set(displayedFeatured.map((c) => c.id));
-  const morePopular = allCourses.filter((c) => !shownInFeatured.has(c.id)).slice(0, 4);
+  const {
+    categories,
+    featuredCourses: displayedFeatured,
+    morePopularCourses: morePopular,
+    totalCourses,
+  } = await catalogRepo.getPublicHomeSnapshot();
 
   return (
     <div className="space-y-10 pb-2">
@@ -111,7 +109,7 @@ export default async function HomePage() {
                 href="/courses"
                 className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-sm font-semibold text-orange-600 hover:text-orange-700"
               >
-                See all {allCourses.length} courses
+                See all {totalCourses} courses
                 <ArrowRight className="h-4 w-4" />
               </Link>
             </div>

@@ -20,6 +20,7 @@ import {
   PieChart,
   RotateCcw,
   Search,
+  Target,
   TrendingUp,
   X,
 } from "lucide-react";
@@ -150,9 +151,6 @@ export function DashboardAnalytics({
   );
   const [moduleSearch, setModuleSearch] = useState("");
   const [confirmReset, setConfirmReset] = useState(false);
-  const [chartStyle] = useState<"area" | "bars">("area");
-  const [timeframe] = useState<"4W" | "8W" | "12W">("8W");
-  const [velocityMetric] = useState<"lessons" | "hours" | "modules">("hours");
 
   const { debouncedValue: debouncedModuleSearch, isDebouncing: isModuleDebouncing } =
     useDebouncedValue(moduleSearch.trim(), 250);
@@ -218,6 +216,13 @@ export function DashboardAnalytics({
       .catch(() => {
         // Keep optimistic state if offline/transiently unavailable
       });
+  };
+
+  const updateWeeklyGoal = (hours: number) => {
+    setWeeklyGoalHours(hours);
+    void apiClient.api.v1.progress.goal
+      .$patch({ json: { weeklyGoalHours: hours } })
+      .catch(() => {});
   };
 
   const resetAllProgress = () => {
@@ -325,77 +330,52 @@ export function DashboardAnalytics({
     });
   }, [categories, allCourses, enrollments, progress]);
 
-  // Velocity series bucketed by real `completedAt` calendar weeks & user's weekly study goal
+  // Weekly study hours bucketed by real `completedAt` calendar weeks
   const velocitySeries = useMemo(() => {
     const count = 8;
     const today = new Date();
     const todayMonIdx = (today.getDay() + 6) % 7;
-    const currentWeekStart = new Date(today.getFullYear(), today.getMonth(), today.getDate() - todayMonIdx);
-    const windowStartMs = currentWeekStart.getTime() - (count - 1) * 7 * 86_400_000;
+    const currentWeekStart = new Date(
+      today.getFullYear(),
+      today.getMonth(),
+      today.getDate() - todayMonIdx
+    );
     const weekMs = 7 * 86_400_000;
-    const targetPerWeek = weeklyGoalHours;
+    const windowStartMs = currentWeekStart.getTime() - (count - 1) * weekMs;
+    const enrolledIdSet = new Set(enrollments.map((e) => e.course.id));
 
-    const courseMetaMap = new Map(enrollments.map((e) => [e.course.id, e.course]));
-    const trackColorMap = new Map(trackData.map((t) => [t.id, t]));
-
-    type WeekBucket = {
-      value: number;
-      byTrack: Map<string, number>;
-    };
-    const buckets: WeekBucket[] = Array.from({ length: count }, () => ({
-      value: 0,
-      byTrack: new Map(),
-    }));
+    const buckets = Array.from({ length: count }, (_, i) => {
+      const startDate = new Date(windowStartMs + i * weekMs);
+      const shortDate = startDate.toLocaleDateString("en-US", {
+        month: "short",
+        day: "numeric",
+      });
+      return {
+        label: i === count - 1 ? "This wk" : shortDate,
+        weekTitle: i === count - 1 ? "This Week" : `Week of ${shortDate}`,
+        minutes: 0,
+        modules: 0,
+      };
+    });
 
     for (const item of progressItems) {
-      const course = courseMetaMap.get(item.courseId);
-      if (!course) continue;
+      if (!enrolledIdSet.has(item.courseId)) continue;
       const ts = new Date(item.completedAt).getTime();
       const weekIdx = Math.floor((ts - windowStartMs) / weekMs);
       if (weekIdx < 0 || weekIdx >= count) continue;
 
-      const contribution = item.minutesSpent / 60;
-
-      const bucket = buckets[weekIdx];
-      bucket.value += contribution;
-      bucket.byTrack.set(
-        course.category.id,
-        (bucket.byTrack.get(course.category.id) ?? 0) + contribution
-      );
+      buckets[weekIdx].minutes += item.minutesSpent;
+      buckets[weekIdx].modules += 1;
     }
 
-    const rawPoints = buckets.map((bucket, i) => {
-      const roundedValue = Math.round(bucket.value * 10) / 10;
-      const deltaPct =
-        targetPerWeek > 0 ? Math.round(((roundedValue - targetPerWeek) / targetPerWeek) * 100) : 0;
-
-      const segments = Array.from(bucket.byTrack.entries())
-        .map(([trackId, rawVal]) => {
-          const tr = trackColorMap.get(trackId);
-          if (!tr) return null;
-          const val = Math.round(rawVal * 10) / 10;
-          return val > 0 ? { id: tr.id, name: tr.name, hex: tr.color.hex, value: val } : null;
-        })
-        .filter((s): s is { id: string; name: string; hex: string; value: number } => s !== null);
-
-      return {
-        label: i === count - 1 ? "This wk" : `W${i + 1}`,
-        target: targetPerWeek,
-        value: roundedValue,
-        deltaPct,
-        segments,
-      };
-    });
-
-    return rawPoints.map((pt, i) => {
-      const start = Math.max(0, i - 1);
-      const end = Math.min(rawPoints.length - 1, i + 1);
-      const slice = rawPoints.slice(start, end + 1);
-      const avgValue =
-        Math.round((slice.reduce((acc, s) => acc + s.value, 0) / slice.length) * 10) / 10;
-      return { ...pt, avgValue };
-    });
-  }, [enrollments, progressItems, trackData, weeklyGoalHours]);
+    return buckets.map((bucket) => ({
+      label: bucket.label,
+      weekTitle: bucket.weekTitle,
+      value: Math.round((bucket.minutes / 60) * 10) / 10,
+      modules: bucket.modules,
+      target: weeklyGoalHours,
+    }));
+  }, [enrollments, progressItems, weeklyGoalHours]);
 
   // 12-week calendar-aligned activity punchcard + weekday rhythm grounded in real timestamps
   const heatmapDays = useMemo(() => {
@@ -555,7 +535,7 @@ export function DashboardAnalytics({
   const focusedTrackId = hoveredTrackId ?? selectedTrackId;
   const focusedTrack = trackData.find((t) => t.id === focusedTrackId) ?? null;
 
-  // Area / Bar SVG geometry
+  // Area SVG geometry
   const svgW = 640;
   const svgH = 228;
   const padL = 36;
@@ -574,20 +554,14 @@ export function DashboardAnalytics({
         ? padL + (i / (velocitySeries.length - 1)) * innerW
         : padL + innerW / 2,
     y: padT + innerH - (d.value / niceMax) * innerH,
-    avgY: padT + innerH - (d.avgValue / niceMax) * innerH,
     targetY: padT + innerH - (d.target / niceMax) * innerH,
   }));
   const linePath = buildSmoothPath(chartPoints);
-  const avgLinePath = buildSmoothPath(chartPoints.map((pt) => ({ x: pt.x, y: pt.avgY })));
   const areaPath =
     chartPoints.length > 0
       ? `${linePath} L ${chartPoints[chartPoints.length - 1].x} ${padT + innerH} L ${chartPoints[0].x} ${padT + innerH} Z`
       : "";
   const goalY = chartPoints[0]?.targetY ?? padT + innerH / 2;
-
-  const metricLabel = "hrs";
-  const metricTitle = "Study Hours";
-  const timeframeLabel = "8-Week Pace";
 
   const selectedTrackName = trackData.find((t) => t.id === selectedTrackId)?.name;
 
@@ -795,9 +769,25 @@ export function DashboardAnalytics({
                       : `${weeklyGoalHours}h weekly target · complete a module to log study time.`}
                 </p>
               </div>
-              <span className="rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1 text-[11px] font-bold text-stone-600">
-                Last 8 weeks
-              </span>
+              <div className="inline-flex items-center gap-1 rounded-lg bg-stone-100 px-2 py-1">
+                <Target className="h-3 w-3 text-amber-600" />
+                <span className="text-[10px] font-semibold text-stone-500">Goal:</span>
+                {[4, 6, 8, 12].map((hrs) => (
+                  <button
+                    key={hrs}
+                    type="button"
+                    onClick={() => updateWeeklyGoal(hrs)}
+                    className={cn(
+                      "rounded px-1.5 py-0.5 text-[10px] font-bold transition-colors",
+                      weeklyGoalHours === hrs
+                        ? "bg-white text-orange-700 shadow-xs"
+                        : "text-stone-500 hover:text-stone-800"
+                    )}
+                  >
+                    {hrs}h
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div className="relative mt-4 flex-1">
@@ -810,16 +800,8 @@ export function DashboardAnalytics({
               >
                 <defs>
                   <linearGradient id="brVelArea" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#ea580c" stopOpacity="0.32" />
+                    <stop offset="0%" stopColor="#ea580c" stopOpacity="0.3" />
                     <stop offset="100%" stopColor="#f59e0b" stopOpacity="0.02" />
-                  </linearGradient>
-                  <linearGradient id="brVelBar" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#ea580c" />
-                    <stop offset="100%" stopColor="#fb923c" />
-                  </linearGradient>
-                  <linearGradient id="brVelBarActive" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#c2410c" />
-                    <stop offset="100%" stopColor="#f97316" />
                   </linearGradient>
                 </defs>
 
@@ -842,7 +824,7 @@ export function DashboardAnalytics({
                         textAnchor="end"
                         className="fill-stone-400 text-[10px] font-medium"
                       >
-                        {Math.round(t * niceMax)}
+                        {Math.round(t * niceMax)}h
                       </text>
                     </g>
                   );
@@ -866,12 +848,12 @@ export function DashboardAnalytics({
                       textAnchor="end"
                       className="fill-amber-600 text-[10px] font-semibold"
                     >
-                      Goal: {velocitySeries[0]?.target} {metricLabel}/wk
+                      Goal: {weeklyGoalHours} hrs/wk
                     </text>
                   </g>
                 )}
 
-                {/* Smooth gliding column spotlight on hover (prevents flicker between bars) */}
+                {/* Smooth gliding column spotlight on hover */}
                 {hoveredIdx !== null && chartPoints[hoveredIdx] && (
                   <motion.rect
                     initial={{ opacity: 0 }}
@@ -891,132 +873,25 @@ export function DashboardAnalytics({
                   />
                 )}
 
-                {chartStyle === "area" ? (
-                  <>
-                    <motion.path
-                      key={`area-${timeframe}-${velocityMetric}`}
-                      d={areaPath}
-                      fill="url(#brVelArea)"
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      transition={{ duration: 0.55, ease: studioEase }}
-                    />
-                    <motion.path
-                      key={`line-${timeframe}-${velocityMetric}`}
-                      d={linePath}
-                      fill="none"
-                      stroke="#ea580c"
-                      strokeWidth="2.75"
-                      strokeLinecap="round"
-                      initial={prefersReduced ? false : { pathLength: 0 }}
-                      animate={{ pathLength: 1 }}
-                      transition={{ duration: 0.85, ease: studioEase }}
-                    />
-                  </>
-                ) : (
-                  <>
-                    {/* Stacked Career-Track Bars */}
-                    {chartPoints.map((pt, idx) => {
-                      const stepW =
-                        chartPoints.length > 1 ? innerW / (chartPoints.length - 1) : innerW;
-                      const barW = Math.min(34, stepW * 0.56);
-                      const isHovered = hoveredIdx === idx;
-                      const totalBarH = Math.max(0, padT + innerH - pt.y);
-                      const liftPx = isHovered && totalBarH > 0 ? Math.min(4, pt.y - padT) : 0;
+                <motion.path
+                  d={areaPath}
+                  fill="url(#brVelArea)"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  transition={{ duration: 0.55, ease: studioEase }}
+                />
+                <motion.path
+                  d={linePath}
+                  fill="none"
+                  stroke="#ea580c"
+                  strokeWidth="2.75"
+                  strokeLinecap="round"
+                  initial={prefersReduced ? false : { pathLength: 0 }}
+                  animate={{ pathLength: 1 }}
+                  transition={{ duration: 0.85, ease: studioEase }}
+                />
 
-                      if (pt.segments.length <= 1) {
-                        const singleColor = pt.segments[0]?.hex;
-                        const fillVal = singleColor
-                          ? singleColor
-                          : isHovered
-                            ? "url(#brVelBarActive)"
-                            : "url(#brVelBar)";
-                        return (
-                          <motion.rect
-                            key={`bar-${timeframe}-${velocityMetric}-${pt.label}`}
-                            x={pt.x - barW / 2}
-                            width={barW}
-                            rx={Math.min(8, barW / 2)}
-                            fill={fillVal}
-                            initial={{ y: padT + innerH, height: 0, opacity: 0.25 }}
-                            animate={{
-                              y: pt.y - liftPx,
-                              height: totalBarH + liftPx,
-                              opacity: hoveredIdx === null || isHovered ? 1 : 0.45,
-                            }}
-                            transition={{
-                              y: { duration: 0.36, ease: studioEase },
-                              height: { duration: 0.36, ease: studioEase },
-                              opacity: { duration: 0.18, ease: studioEase },
-                            }}
-                          />
-                        );
-                      }
-
-                      // Multi-track vertical stack from bottom baseline upward
-                      let cursorY = padT + innerH;
-                      const totalSegValue = Math.max(
-                        1,
-                        pt.segments.reduce((s, seg) => s + seg.value, 0)
-                      );
-                      return (
-                        <g key={`stack-${timeframe}-${velocityMetric}-${pt.label}`}>
-                          {pt.segments.map((seg, sIdx) => {
-                            const isTop = sIdx === pt.segments.length - 1;
-                            const segShareH =
-                              isTop
-                                ? Math.max(0, cursorY - (pt.y - liftPx))
-                                : Math.max(
-                                    2,
-                                    Math.round((seg.value / totalSegValue) * (totalBarH + liftPx))
-                                  );
-                            const segY = cursorY - segShareH;
-                            cursorY = segY - 1.5;
-
-                            return (
-                              <motion.rect
-                                key={`${pt.label}-${seg.id}`}
-                                x={pt.x - barW / 2}
-                                width={barW}
-                                rx={isTop ? Math.min(7, barW / 2) : 2.5}
-                                fill={seg.hex}
-                                initial={{ y: padT + innerH, height: 0, opacity: 0.25 }}
-                                animate={{
-                                  y: segY,
-                                  height: Math.max(0, segShareH),
-                                  opacity: hoveredIdx === null || isHovered ? 1 : 0.42,
-                                }}
-                                transition={{
-                                  y: { duration: 0.36, ease: studioEase },
-                                  height: { duration: 0.36, ease: studioEase },
-                                  opacity: { duration: 0.18, ease: studioEase },
-                                }}
-                              />
-                            );
-                          })}
-                        </g>
-                      );
-                    })}
-
-                    {/* Rolling 3-week pace average overlay */}
-                    {stats.enrolledCount > 0 && (
-                      <motion.path
-                        key={`avg-${timeframe}-${velocityMetric}`}
-                        d={avgLinePath}
-                        fill="none"
-                        stroke="#44403c"
-                        strokeWidth="1.75"
-                        strokeDasharray="4 4"
-                        strokeLinecap="round"
-                        initial={prefersReduced ? false : { pathLength: 0, opacity: 0 }}
-                        animate={{ pathLength: 1, opacity: 0.75 }}
-                        transition={{ duration: 0.7, ease: studioEase }}
-                      />
-                    )}
-                  </>
-                )}
-
-                {/* Contiguous hover zones (no dead gaps between columns) & axis labels */}
+                {/* Contiguous hover zones & axis labels */}
                 {chartPoints.map((pt, idx) => {
                   const isHovered = hoveredIdx === idx;
                   const stepW =
@@ -1027,42 +902,38 @@ export function DashboardAnalytics({
                       onMouseEnter={() => setHoveredIdx(idx)}
                       className="cursor-pointer"
                     >
-                      {isHovered && chartStyle === "area" && (
-                        <line
-                          x1={pt.x}
-                          y1={padT}
-                          x2={pt.x}
-                          y2={padT + innerH}
-                          stroke="#fdba74"
-                          strokeWidth="1.5"
-                          strokeDasharray="3 3"
-                        />
-                      )}
-                      {chartStyle === "area" && (
+                      {isHovered && (
                         <>
-                          {isHovered && (
-                            <motion.circle
-                              cx={pt.x}
-                              cy={pt.y}
-                              initial={{ r: 6, opacity: 0.6 }}
-                              animate={{ r: 11, opacity: 0.22 }}
-                              transition={{
-                                duration: 0.45,
-                                ease: studioEase,
-                              }}
-                              className="fill-orange-400"
-                            />
-                          )}
+                          <line
+                            x1={pt.x}
+                            y1={padT}
+                            x2={pt.x}
+                            y2={padT + innerH}
+                            stroke="#fdba74"
+                            strokeWidth="1.5"
+                            strokeDasharray="3 3"
+                          />
                           <motion.circle
                             cx={pt.x}
                             cy={pt.y}
-                            animate={{ r: isHovered ? 6.5 : 3.5 }}
-                            transition={{ duration: 0.28, ease: studioEase }}
-                            className="fill-white stroke-orange-600"
-                            strokeWidth={isHovered ? 3 : 2.25}
+                            initial={{ r: 6, opacity: 0.6 }}
+                            animate={{ r: 11, opacity: 0.22 }}
+                            transition={{
+                              duration: 0.45,
+                              ease: studioEase,
+                            }}
+                            className="fill-orange-400"
                           />
                         </>
                       )}
+                      <motion.circle
+                        cx={pt.x}
+                        cy={pt.y}
+                        animate={{ r: isHovered ? 6.5 : 3.5 }}
+                        transition={{ duration: 0.28, ease: studioEase }}
+                        className="fill-white stroke-orange-600"
+                        strokeWidth={isHovered ? 3 : 2.25}
+                      />
                       <rect
                         x={pt.x - stepW / 2}
                         y={padT}
@@ -1086,7 +957,7 @@ export function DashboardAnalytics({
                 })}
               </svg>
 
-              {/* Gliding Descriptive Tooltip */}
+              {/* Gliding Tooltip */}
               <AnimatePresence>
                 {hoveredIdx !== null && chartPoints[hoveredIdx] && (() => {
                   const pt = chartPoints[hoveredIdx];
@@ -1111,20 +982,13 @@ export function DashboardAnalytics({
                         y: { duration: 0.16, ease: studioEase },
                         scale: { duration: 0.16, ease: studioEase },
                       }}
-                      className="pointer-events-none absolute -top-4 z-20 min-w-[190px] -translate-x-1/2 rounded-xl border border-stone-700/80 bg-stone-900/95 px-3.5 py-2.5 text-xs text-white shadow-xl backdrop-blur-sm"
+                      className="pointer-events-none absolute -top-4 z-20 min-w-[180px] -translate-x-1/2 rounded-xl border border-stone-700/80 bg-stone-900/95 px-3.5 py-2.5 text-xs text-white shadow-xl backdrop-blur-sm"
                     >
-                      <div className="flex items-center justify-between gap-3">
-                        <span className="font-bold text-orange-300">
-                          Week {hoveredIdx + 1} · {metricTitle}
-                        </span>
-                        <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-medium text-stone-300">
-                          {timeframeLabel}
-                        </span>
-                      </div>
+                      <p className="font-bold text-orange-300">{pt.weekTitle}</p>
                       <p className="mt-1 whitespace-nowrap text-sm font-extrabold text-white">
-                        {pt.value} {metricLabel}
-                        <span className="ml-1.5 text-xs font-normal text-stone-400">
-                          vs {pt.target} {metricLabel}/wk goal
+                        {pt.value} hrs{" "}
+                        <span className="text-xs font-normal text-stone-400">
+                          · {pt.modules} {pt.modules === 1 ? "module" : "modules"}
                         </span>
                       </p>
                       <p
@@ -1135,57 +999,28 @@ export function DashboardAnalytics({
                       >
                         {onTrack
                           ? delta === 0
-                            ? "Met weekly target"
-                            : `+${delta} ${metricLabel} ahead of goal`
-                          : `${Math.abs(delta)} ${metricLabel} below weekly goal`}
+                            ? "Met weekly goal"
+                            : `+${delta}h ahead of ${pt.target}h goal`
+                          : `${Math.abs(delta)}h left to reach ${pt.target}h goal`}
                       </p>
-                      {chartStyle === "bars" && pt.segments.length > 1 && (
-                        <div className="mt-1.5 flex flex-wrap gap-1.5 border-t border-white/10 pt-1.5">
-                          {pt.segments.map((seg) => (
-                            <span
-                              key={seg.id}
-                              className="inline-flex items-center gap-1 text-[10px] text-stone-300"
-                            >
-                              <span
-                                className="h-1.5 w-1.5 rounded-full"
-                                style={{ backgroundColor: seg.hex }}
-                              />
-                              {seg.name.split(" ")[0]}: {seg.value}
-                            </span>
-                          ))}
-                        </div>
-                      )}
                     </motion.div>
                   );
                 })()}
               </AnimatePresence>
 
               {/* Compact Chart Legend */}
-              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-stone-100 pt-2.5 text-[11px] text-stone-500">
-                <div className="flex flex-wrap items-center gap-3">
+              <div className="mt-2 flex items-center justify-between gap-2 border-t border-stone-100 pt-2.5 text-[11px] text-stone-500">
+                <div className="flex items-center gap-4">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2 w-2 rounded-full bg-orange-600" />
+                    Logged study hours
+                  </span>
                   <span className="inline-flex items-center gap-1.5">
                     <span className="h-0.5 w-3.5 border-t-2 border-dashed border-amber-500" />
                     Weekly goal
                   </span>
-                  {chartStyle === "bars" && stats.enrolledCount > 0 && (
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className="h-0.5 w-3.5 border-t-2 border-dashed border-stone-600" />
-                      Rolling avg
-                    </span>
-                  )}
                 </div>
-                {chartStyle === "bars" && (
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    {trackData
-                      .filter((t) => t.enrolledCount > 0)
-                      .map((tr) => (
-                        <span key={tr.id} className="inline-flex items-center gap-1 font-medium">
-                          <span className={cn("h-2 w-2 rounded-full", tr.color.dot)} />
-                          {tr.name.split(" ")[0]}
-                        </span>
-                      ))}
-                  </div>
-                )}
+                <span className="text-[11px] font-medium text-stone-400">Last 8 weeks</span>
               </div>
             </div>
           </div>

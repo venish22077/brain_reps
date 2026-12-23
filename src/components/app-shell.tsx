@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import { AnimatePresence, motion } from "motion/react";
 import {
   BookOpen,
@@ -38,7 +38,6 @@ const SIDEBAR_STORAGE_KEY = "brainreps:sidebar-collapsed";
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const router = useRouter();
   const { user, enrolledCount, isLoading, logout } = useAuth();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -69,14 +68,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const handleLogout = async () => {
     setIsSigningOut(true);
+    setConfirmSignOut(false);
+    setDrawerOpen(false);
     try {
       await logout();
-      setConfirmSignOut(false);
-      setDrawerOpen(false);
-      if (pathname !== "/") {
-        router.push("/");
-      }
-      router.refresh();
     } finally {
       setIsSigningOut(false);
     }

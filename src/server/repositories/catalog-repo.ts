@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { unstable_cache } from "next/cache";
 import { and, desc, eq, gt, lt, sql } from "drizzle-orm";
 import { getDb } from "@/server/db";
 import {
@@ -173,7 +174,89 @@ async function loadContextMaps(userId?: string): Promise<{
   return { categoryMap, enrolledCourseIds };
 }
 
+const getCachedPublicCatalog = unstable_cache(
+  async (): Promise<{
+    categories: Category[];
+    featuredCourses: CourseWithMeta[];
+    morePopularCourses: CourseWithMeta[];
+    totalCourses: number;
+  }> => {
+    const db = getDb();
+    const [catRows, publishedRows] = await Promise.all([
+      db.select().from(categoriesTable),
+      db
+        .select({
+          id: coursesTable.id,
+          code: coursesTable.code,
+          slug: coursesTable.slug,
+          title: coursesTable.title,
+          summary: coursesTable.summary,
+          categoryId: coursesTable.categoryId,
+          level: coursesTable.level,
+          credits: coursesTable.credits,
+          instructorName: coursesTable.instructorName,
+          instructorTitle: coursesTable.instructorTitle,
+          durationLabel: coursesTable.durationLabel,
+          lessonsCount: coursesTable.lessonsCount,
+          enrolledCount: coursesTable.enrolledCount,
+          rating: coursesTable.rating,
+          accentGradient: coursesTable.accentGradient,
+          thumbnailUrl: coursesTable.thumbnailUrl,
+          isFeatured: coursesTable.isFeatured,
+          status: coursesTable.status,
+          createdAt: coursesTable.createdAt,
+        })
+        .from(coursesTable)
+        .where(eq(coursesTable.status, "published"))
+        .orderBy(desc(coursesTable.enrolledCount)),
+    ]);
+
+    const categories = catRows.map(toCategory);
+    const categoryMap = new Map(categories.map((cat) => [cat.id, cat]));
+    const emptyEnrolled = new Set<string>();
+
+    const lightweightCourses = publishedRows
+      .map((row) =>
+        toCourseWithMeta(
+          {
+            ...row,
+            description: row.summary,
+            outcomes: [],
+            syllabus: [],
+          },
+          categoryMap,
+          emptyEnrolled
+        )
+      )
+      .filter((c): c is CourseWithMeta => c !== null);
+
+    const featured = lightweightCourses.filter((c) => c.isFeatured).slice(0, 4);
+    const featuredIds = new Set(featured.map((c) => c.id));
+    const displayedFeatured = [
+      ...featured,
+      ...lightweightCourses.filter((c) => !featuredIds.has(c.id)),
+    ].slice(0, 4);
+    const shownInFeatured = new Set(displayedFeatured.map((c) => c.id));
+    const morePopularCourses = lightweightCourses
+      .filter((c) => !shownInFeatured.has(c.id))
+      .slice(0, 4);
+
+    return {
+      categories,
+      featuredCourses: displayedFeatured,
+      morePopularCourses,
+      totalCourses: lightweightCourses.length,
+    };
+  },
+  ["brainreps-public-home-v1"],
+  { revalidate: 120 }
+);
+
 export const catalogRepo = {
+  async getPublicHomeSnapshot() {
+    return getCachedPublicCatalog();
+  },
+
   async listCategories(): Promise<Category[]> {
     const db = getDb();
     const rows = await db.select().from(categoriesTable);
