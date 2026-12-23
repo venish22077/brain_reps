@@ -1,0 +1,66 @@
+@import "tailwindcss";
+
+:root {
+  --surface: #fffdf9;
+  --surface-muted: #faf8f5;
+  --foreground: #1c1917;
+  --muted: #57534e;
+  --border: #e7e5e4;
+  --brand: #ea580c;
+  --brand-dark: #c2410c;
+}
+
+body {
+  background-color: var(--surface-muted);
+  color: var(--foreground);
+  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+@keyframes br-marquee-left {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+@keyframes br-marquee-right {
+  0% {
+    transform: translate3d(-50%, 0, 0);
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.br-flow-left {
+  animation: br-marquee-left 42s linear infinite;
+}
+
+.br-flow-right {
+  animation: br-marquee-right 48s linear infinite;
+}
+
+.br-flow-left-slow {
+  animation: br-marquee-left 54s linear infinite;
+}
+
+.br-brand-marquee {
+  animation: br-marquee-left 34s linear infinite;
+}
+
+.br-brand-marquee-container:hover .br-brand-marquee {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .br-flow-left,
+  .br-flow-right,
+  .br-flow-left-slow,
+  .br-brand-marquee {
+    animation: none;
+  }
+}
