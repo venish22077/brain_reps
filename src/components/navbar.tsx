@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import { BookOpen, LogOut, Menu, User, X } from "lucide-react";
 import { useState } from "react";
 import { useAuth } from "./auth-provider";
@@ -20,7 +20,6 @@ const navItems = [
 
 export function Navbar() {
   const pathname = usePathname();
-  const router = useRouter();
   const { user, enrolledCount, isLoading, logout } = useAuth();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [confirmSignOut, setConfirmSignOut] = useState(false);
@@ -31,14 +30,10 @@ export function Navbar() {
 
   const handleLogout = async () => {
     setIsSigningOut(true);
+    setConfirmSignOut(false);
+    setMobileOpen(false);
     try {
       await logout();
-      setConfirmSignOut(false);
-      setMobileOpen(false);
-      if (pathname !== "/") {
-        router.push("/");
-      }
-      router.refresh();
     } finally {
       setIsSigningOut(false);
     }
