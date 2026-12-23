@@ -1,4 +1,14 @@
+packages:
+  - "."
+
+# pnpm 11+
 allowBuilds:
   "@firebase/util": true
   esbuild: true
   protobufjs: true
+
+# pnpm 9/10 (used by Vercel for lockfileVersion 9.0)
+onlyBuiltDependencies:
+  - "@firebase/util"
+  - esbuild
+  - protobufjs
